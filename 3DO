@@ -1,0 +1,129 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local color = Color3.new(1, 1, 1)
+local outline = Color3.new(0, 0, 0)
+local boxes = {}
+local signs = {}
+local edges = {}
+
+for i = 0, 7 do
+    signs[i + 1] = Vector3.new(bit32.extract(i, 0) * 2 - 1, bit32.extract(i, 1) * 2 - 1, bit32.extract(i, 2) * 2 - 1)
+    for axis = 0, 2 do
+        if bit32.extract(i, axis) == 0 then
+            table.insert(edges, { i + 1, i + 1 + 2 ^ axis })
+        end
+    end
+end
+
+local function line(tint, width, layer)
+    local draw = Drawing.new("Line")
+    draw.Visible = false
+    draw.Color = tint
+    draw.Thickness = width
+    draw.Transparency = 1
+    draw.ZIndex = layer
+    return draw
+end
+
+local function bodyBounds(character, basis)
+    local low, high
+    for _, part in character:GetChildren() do
+        if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+            local cf = basis:ToObjectSpace(part.CFrame)
+            local half = part.Size * 0.5
+            local extent = cf.RightVector:Abs() * half.X + cf.UpVector:Abs() * half.Y + cf.LookVector:Abs() * half.Z
+            local a, b = cf.Position - extent, cf.Position + extent
+            low = low and low:Min(a) or a
+            high = high and high:Max(b) or b
+        end
+    end
+    return low, high
+end
+
+local function interval(origin, delta, limit, first, last)
+    if delta == 0 then
+        if origin < 0 or origin > limit then return 1, 0 end
+        return first, last
+    end
+    local a, b = -origin / delta, (limit - origin) / delta
+    return math.max(first, math.min(a, b)), math.min(last, math.max(a, b))
+end
+
+local function projectEdge(camera, a, b, near, viewport)
+    if a.Z > near and b.Z > near then return end
+    if a.Z > near then
+        a = a:Lerp(b, (near - a.Z) / (b.Z - a.Z))
+    elseif b.Z > near then
+        b = b:Lerp(a, (near - b.Z) / (a.Z - b.Z))
+    end
+    local p = camera:WorldToViewportPoint(camera.CFrame * a)
+    local q = camera:WorldToViewportPoint(camera.CFrame * b)
+    local start = Vector2.new(p.X, p.Y)
+    local delta = Vector2.new(q.X - p.X, q.Y - p.Y)
+    local first, last = interval(start.X, delta.X, viewport.X, 0, 1)
+    first, last = interval(start.Y, delta.Y, viewport.Y, first, last)
+    if first <= last then return start + delta * first, start + delta * last end
+end
+
+local function update(player, camera)
+    local character = player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local points
+    if camera and root and humanoid and humanoid.Health > 0 then
+        local basis = root.CFrame
+        local low, high = bodyBounds(character, basis)
+        if low then
+            local center, half = (high + low) * 0.5, (high - low) * 0.5
+            local relative = camera.CFrame:ToObjectSpace(basis)
+            points = table.create(8)
+            for i, sign in signs do points[i] = relative * (center + sign * half) end
+        end
+    end
+    local box = boxes[player]
+    if not box then
+        if not points then return end
+        box = {}
+        boxes[player] = box
+        for i = 1, #edges do box[i] = { line(outline, 3, 1), line(color, 1, 2) } end
+    end
+    local near = camera and -math.max(0.01, math.abs(camera.NearPlaneZ))
+    for i, edge in edges do
+        local a, b
+        if points then a, b = projectEdge(camera, points[edge[1]], points[edge[2]], near, camera.ViewportSize) end
+        for _, draw in box[i] do
+            if a then draw.From, draw.To = a, b end
+            draw.Visible = a ~= nil
+        end
+    end
+end
+
+local function remove(player)
+    local box = boxes[player]
+    if not box then return end
+    for _, pair in box do
+        for _, draw in pair do draw:Remove() end
+    end
+    boxes[player] = nil
+end
+
+local env = getgenv()
+if env.AetheriaStopPlayerBoxes then env.AetheriaStopPlayerBoxes() end
+local leaving = Players.PlayerRemoving:Connect(remove)
+local binding = "AetheriaPlayerBoxes"
+RunService:BindToRenderStep(binding, Enum.RenderPriority.Camera.Value + 1, function()
+    local camera = workspace.CurrentCamera
+    for _, player in Players:GetPlayers() do
+        if player ~= Players.LocalPlayer then update(player, camera) end
+    end
+end)
+
+local function stop()
+    if not leaving.Connected then return end
+    leaving:Disconnect()
+    RunService:UnbindFromRenderStep(binding)
+    for player in boxes do remove(player) end
+    env.AetheriaStopPlayerBoxes = nil
+end
+env.AetheriaStopPlayerBoxes = stop
+if STATE then STATE.onCleanup(stop) end
